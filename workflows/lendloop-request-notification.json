@@ -1,0 +1,137 @@
+{
+  "name": "LendLoop request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-notification",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Convex webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst payload = item.body ?? item;\nconst headers = item.headers ?? {};\nconst secret = $env.N8N_WEBHOOK_SECRET;\nif (!secret) throw new Error('N8N_WEBHOOK_SECRET is not configured');\nconst canonical = JSON.stringify({\n  idempotencyKey: payload.idempotencyKey,\n  requestId: payload.requestId,\n  status: payload.status,\n  toolName: payload.toolName,\n  startDate: payload.startDate,\n  endDate: payload.endDate,\n  borrowerClerkId: payload.borrowerClerkId,\n  lenderClerkId: payload.lenderClerkId,\n});\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signature = headers['x-lendloop-signature'];\nconst crypto = require('crypto');\nconst expected = crypto.createHmac('sha256', secret).update(`${timestamp}.${canonical}`).digest('hex');\nconst age = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));\nconst valid = Boolean(timestamp && signature && age <= 300 && expected.length === signature.length && crypto.timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(signature, 'hex')));\nreturn [{ json: { valid, payload } }];"
+      },
+      "id": "verify",
+      "name": "Verify HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -280,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "valid",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-valid",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { payload } = $input.first().json;\nconst recipient = payload.status === 'pending' ? payload.lenderClerkId : payload.borrowerClerkId;\nconst message = `LendLoop request ${payload.requestId} for ${payload.toolName} is now ${payload.status}.`;\nconsole.log('Mock notification', { recipient, message, idempotencyKey: payload.idempotencyKey });\nreturn [{ json: { accepted: true, recipient, message } }];"
+      },
+      "id": "mock-notify",
+      "name": "Log mock notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        210,
+        -90
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "throw new Error('Invalid LendLoop webhook signature');"
+      },
+      "id": "reject",
+      "name": "Reject invalid signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        210,
+        110
+      ]
+    }
+  ],
+  "connections": {
+    "Convex webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Log mock notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject invalid signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "pinData": {}
+}

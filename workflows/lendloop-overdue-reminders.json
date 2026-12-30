@@ -1,0 +1,200 @@
+{
+  "name": "LendLoop overdue reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "schedule",
+      "name": "Daily at 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -620,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const secret = $env.N8N_CONVEX_SHARED_SECRET;\nif (!secret) throw new Error('N8N_CONVEX_SHARED_SECRET is not configured');\nconst timestamp = Math.floor(Date.now() / 1000).toString();\nconst crypto = require('crypto');\nconst signature = crypto.createHmac('sha256', secret).update(`${timestamp}.`).digest('hex');\nreturn [{ json: { timestamp, signature } }];"
+      },
+      "id": "sign-get",
+      "name": "Sign overdue fetch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -390,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CONVEX_HTTP_BASE_URL }}/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 10000,
+          "retry": 3
+        }
+      },
+      "id": "fetch-overdue",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -140,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst loans = body.loans ?? [];\nreturn loans.map((loan) => ({ json: loan }));"
+      },
+      "id": "split",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        90,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const secret = $env.N8N_CONVEX_SHARED_SECRET;\nif (!secret) throw new Error('N8N_CONVEX_SHARED_SECRET is not configured');\nconst crypto = require('crypto');\nreturn $input.all().map((item) => {\n  const loan = item.json;\n  const timestamp = Math.floor(Date.now() / 1000).toString();\n  const sentAt = Date.now();\n  const payload = {\n    requestId: loan.requestId,\n    reminderSentAt: sentAt,\n    idempotencyKey: `overdue-reminder:${loan.requestId}:${new Date(sentAt).toISOString().slice(0, 10)}`,\n  };\n  const rawBody = JSON.stringify(payload);\n  const signature = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');\n  console.log('Mock overdue reminder', { borrower: loan.borrowerClerkId, toolName: loan.toolName, endDate: loan.endDate });\n  return { json: { timestamp, signature, rawBody } };\n});"
+      },
+      "id": "sign-post",
+      "name": "Log reminder and sign write-back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        330,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CONVEX_HTTP_BASE_URL }}/reminder-status",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000,
+          "retry": 3
+        }
+      },
+      "id": "write-back",
+      "name": "Write reminder status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        590,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Daily at 9am": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue fetch": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Log reminder and sign write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log reminder and sign write-back": {
+      "main": [
+        [
+          {
+            "node": "Write reminder status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "pinData": {}
+}
